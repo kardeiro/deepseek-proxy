@@ -1,0 +1,42 @@
+{
+  "name": "deepseek-proxy",
+  "version": "1.0.0",
+  "description": "Local OpenAI-compatible proxy API that routes requests to DeepSeek (chat.deepseek.com) using your browser JWT. No Playwright, no headless browser - 100% Node.js.",
+  "scripts": {
+    "start": "npx tsx src/index.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "dev": "npx tsx watch src/index.ts",
+    "get-token": "node bin/get-token.mjs"
+  },
+  "keywords": [
+    "openai",
+    "proxy",
+    "deepseek",
+    "llm",
+    "api",
+    "chat-completions",
+    "deepseek-r1",
+    "deepseek-v3"
+  ],
+  "author": "kardeiro",
+  "license": "MIT",
+  "dependencies": {
+    "@hono/node-server": "^2.0.3",
+    "dotenv": "^17.4.2",
+    "hono": "^4.12.21",
+    "tsx": "^4.22.3",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.1",
+    "typescript": "^6.0.3"
+  },
+  "bin": {
+    "deepseek-proxy": "./bin/deepseek-proxy.mjs"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

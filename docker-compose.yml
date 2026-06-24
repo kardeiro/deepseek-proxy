@@ -1,0 +1,23 @@
+services:
+  deepseek-proxy:
+    build: .
+    container_name: deepseek-proxy
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      - PORT=3000
+      - HOST=0.0.0.0
+      - API_KEY=${API_KEY:-}
+      - DEEPSEEK_USER_TOKEN=${DEEPSEEK_USER_TOKEN}
+      - DEEPSEEK_BASE_URL=https://chat.deepseek.com
+      - DEEPSEEK_APP_VERSION=20240126.0
+      - HTTP_TIMEOUT=45000
+      - CHAT_TIMEOUT=180000
+      - STREAM_IDLE_TIMEOUT=180000
+      - LOG_LEVEL=info
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
