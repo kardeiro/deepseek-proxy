@@ -30,6 +30,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.9.1",
+    "js-sha3": "^0.9.3",
     "typescript": "^6.0.3"
   },
   "bin": {

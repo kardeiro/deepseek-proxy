@@ -7,6 +7,7 @@ import {
   RetryableDeepSeekError,
   handleDeepSeekErrorBody,
 } from './error-handler.js'
+import { solvePow, buildPowHeader, type PowChallenge } from './pow-solver.js'
 import type {
   DeepSeekSessionResponse,
   DeepSeekCompletionPayload,
@@ -105,6 +106,58 @@ export async function createChatSession(): Promise<string> {
 }
 
 /**
+ * Request a Proof-of-Work challenge from DeepSeek.
+ * Endpoint: POST /api/v0/chat/create_pow_challenge
+ */
+export async function createPowChallenge(): Promise<PowChallenge> {
+  const url = `${config.deepseek.baseUrl}/api/v0/chat/create_pow_challenge`
+  const body = { target_path: '/api/v0/chat/completion' }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: buildHeaders(),
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(config.timeouts.http),
+  })
+
+  const text = await response.text()
+  if (!response.ok) {
+    handleDeepSeekErrorBody(text, response.status)
+  }
+
+  let parsed: any
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new DeepSeekUpstreamError(
+      `Failed to parse PoW challenge response: ${text.slice(0, 300)}`,
+      -1,
+      502
+    )
+  }
+
+  if (parsed.code !== 0) {
+    throw new DeepSeekUpstreamError(
+      `DeepSeek PoW challenge failed (${parsed.code}): ${parsed.msg}`,
+      parsed.code,
+      502
+    )
+  }
+
+  const challenge = parsed.data?.biz_data?.challenge as PowChallenge | undefined
+  if (!challenge) {
+    throw new DeepSeekUpstreamError(
+      `PoW challenge response missing challenge data: ${text.slice(0, 300)}`,
+      -1,
+      502
+    )
+  }
+
+  logger.debug('DeepSeek', `Got PoW challenge: difficulty=${challenge.difficulty} salt=${challenge.salt}`)
+  return challenge
+}
+
+/**
  * Send a completion request to DeepSeek. Returns a ReadableStream of
  * raw SSE bytes plus the AbortController so the caller can cancel.
  *
@@ -138,14 +191,36 @@ export async function createCompletionStream(
 
   logger.debug('DeepSeek', `POST ${url}`, { session: payload.chat_session_id, thinking: payload.thinking_enabled, search: payload.search_enabled })
 
+  // Step 1: Get a PoW challenge and try to solve it.
+  // DeepSeek requires the X-DS-PoW-Response header for chat completion.
+  let powHeaderValue: string | undefined
+  try {
+    const challenge = await createPowChallenge()
+    const solution = await solvePow(challenge)
+    if (solution) {
+      powHeaderValue = buildPowHeader(solution)
+      logger.debug('DeepSeek', `Built X-DS-PoW-Response header (${powHeaderValue.length} chars)`)
+    } else {
+      logger.warn('DeepSeek', 'PoW solver returned no solution - request will likely fail with MISSING_HEADER or INVALID_POW_RESPONSE')
+    }
+  } catch (err: any) {
+    logger.warn('DeepSeek', `Failed to obtain/solve PoW challenge: ${err.message}`)
+  }
+
+  // Step 2: Send the completion request (with PoW header if we got it)
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), config.timeouts.chat)
+
+  const extraHeaders: Record<string, string> = {}
+  if (powHeaderValue) {
+    extraHeaders['x-ds-pow-response'] = powHeaderValue
+  }
 
   let response: Response
   try {
     response = await fetch(url, {
       method: 'POST',
-      headers: buildHeaders(),
+      headers: buildHeaders(extraHeaders),
       body: JSON.stringify(payload),
       signal: controller.signal,
     })
@@ -155,6 +230,39 @@ export async function createCompletionStream(
       throw new RetryableDeepSeekError(`Completion request timed out after ${config.timeouts.chat}ms`)
     }
     throw new RetryableDeepSeekError(`Network error during completion: ${err.message}`)
+  }
+
+  // Check for PoW-related errors
+  if (response.ok || response.status === 200) {
+    const contentType = response.headers.get('content-type') || ''
+    // If it's JSON (not SSE), it might be an error
+    if (contentType.includes('application/json')) {
+      const errText = await response.text()
+      clearTimeout(timeoutId)
+      try {
+        const errJson = JSON.parse(errText)
+        if (errJson.code === 40300 || errJson.msg === 'MISSING_HEADER') {
+          throw new DeepSeekUpstreamError(
+            `DeepSeek requires X-DS-PoW-Response header (PoW solver failed). ` +
+            `Server response: ${errText.slice(0, 200)}`,
+            errJson.code || 40300,
+            403
+          )
+        }
+        if (errJson.code === 40301 || errJson.msg === 'INVALID_POW_RESPONSE') {
+          throw new DeepSeekUpstreamError(
+            `DeepSeek rejected our PoW solution (INVALID_POW_RESPONSE). ` +
+            `The WASM-based solver may need to be updated. Server response: ${errText.slice(0, 200)}`,
+            40301,
+            403
+          )
+        }
+        handleDeepSeekErrorBody(errText, response.status)
+      } catch (e) {
+        if (e instanceof DeepSeekUpstreamError || e instanceof RetryableDeepSeekError) throw e
+        handleDeepSeekErrorBody(errText, response.status)
+      }
+    }
   }
 
   if (!response.ok) {
